@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 # Ensure .env is populated into os.environ
 try:
@@ -82,7 +84,37 @@ def _http_post(url: str, headers: dict[str, str], body: dict, timeout: int) -> d
     Raises :class:`LLMError` on HTTP errors, connection failures, or timeouts.
     The ``retryable`` flag is set for transient conditions (rate limits, server
     errors, connection problems) so callers can apply back-off retry logic.
+
+    Each call is traced as a ``qa_agent.llm.request`` span carrying only the
+    host, model and HTTP status - never headers, prompts or responses.
     """
+    from opentelemetry.trace import SpanKind
+
+    from .observability import record_llm_request, stage_span
+
+    with stage_span(
+        "qa_agent.llm.request",
+        {
+            "server.address": urlsplit(url).hostname,
+            "gen_ai.request.model": body.get("model"),
+        },
+        kind=SpanKind.CLIENT,
+    ) as span:
+        host = urlsplit(url).hostname
+        start = time.perf_counter()
+        try:
+            result = _http_post_inner(url, headers, body, timeout)
+        except LLMError as exc:
+            record_llm_request(host, time.perf_counter() - start, "error")
+            if exc.status_code is not None:
+                span.set_attribute("http.response.status_code", exc.status_code)
+            span.set_attribute("qa_agent.llm.retryable", exc.retryable)
+            raise
+        record_llm_request(host, time.perf_counter() - start, "success")
+        return result
+
+
+def _http_post_inner(url: str, headers: dict[str, str], body: dict, timeout: int) -> dict:
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:

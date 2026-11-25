@@ -587,7 +587,11 @@ Examples:
         _run_batch(args, config)
         return
 
-    # Run the agent
+    # Run the agent. Tracing is a no-op unless OTEL_* (SigNoz) settings are present;
+    # buffered spans are flushed automatically at interpreter exit.
+    from .observability import configure_telemetry
+
+    configure_telemetry()
     agent = QAAgent(config)
 
     try:

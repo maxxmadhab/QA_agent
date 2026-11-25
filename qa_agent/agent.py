@@ -1,6 +1,8 @@
 """Core QA Agent implementation."""
 
+import contextvars
 import copy
+import logging
 import os
 import re
 import threading
@@ -10,6 +12,7 @@ from datetime import datetime
 from typing import Any, cast
 from urllib.parse import urlparse
 
+from opentelemetry.trace import Status, StatusCode
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -23,6 +26,17 @@ from .models import (
     Severity,
     TestPlan,
     TestSession,
+)
+from .observability import (
+    log_event,
+    mark_error,
+    record_job_finished,
+    record_job_started,
+    record_page,
+    record_tester,
+    safe_url,
+    stage_span,
+    timed,
 )
 from .rate_limiter import HostRateLimiter
 from .reporters import ConsoleReporter, JSONReporter, MarkdownReporter, PDFReporter
@@ -141,6 +155,47 @@ class QAAgent:
 
     def run(self) -> TestSession:
         """Run the complete QA test session."""
+        with stage_span(
+            "qa_agent.run",
+            {
+                "qa_agent.session_id": self.session_id,
+                "qa_agent.mode": self.config.mode.value,
+                "qa_agent.browsers": ",".join(self.config.browsers or ["chromium"]),
+                "qa_agent.workers": self.config.workers,
+                "qa_agent.ai_planning": bool(self.config.instructions),
+            },
+        ) as span:
+            mode = self.config.mode.value
+            record_job_started(mode)
+            log_event("QA run started", session_id=self.session_id, mode=mode)
+            with timed() as t:
+                try:
+                    session = self._run_session()
+                except BaseException as exc:
+                    record_job_finished(mode, "error", time.perf_counter() - t["start"])
+                    log_event(
+                        "QA run failed",
+                        logging.ERROR,
+                        session_id=self.session_id,
+                        error_type=type(exc).__name__,
+                    )
+                    raise
+            span.set_attribute("qa_agent.findings_count", session.total_findings)
+            span.set_attribute("qa_agent.pages_tested", len(session.pages_tested))
+            record_job_finished(
+                mode, "success", t["seconds"], dict(session.findings_by_severity)
+            )
+            log_event(
+                "QA run finished",
+                session_id=self.session_id,
+                mode=mode,
+                pages_tested=len(session.pages_tested),
+                findings_count=session.total_findings,
+                duration_s=round(t["seconds"], 2),
+            )
+            return session
+
+    def _run_session(self) -> TestSession:
         self.session = TestSession(
             session_id=self.session_id,
             start_time=datetime.now(),
@@ -155,7 +210,13 @@ class QAAgent:
 
         # Generate AI test plan if instructions were provided
         if self.config.instructions:
-            self._generate_test_plan()
+            with stage_span("qa_agent.test_plan.generate") as span:
+                self._generate_test_plan()
+                span.set_attribute("qa_agent.plan.generated", self.test_plan is not None)
+                if self.test_plan is not None:
+                    span.set_attribute(
+                        "qa_agent.plan.custom_steps", len(self.test_plan.custom_steps)
+                    )
 
         if len(self.config.browsers) > 1:
             self._run_cross_browser()
@@ -164,16 +225,27 @@ class QAAgent:
             self._run_single_browser_lifecycle(browser_name)
 
         # Run Part 1 DevOps & API Testers
-        self._run_devops_testers()
+        findings_before = self.session.total_findings
+        with stage_span("qa_agent.devops_testers") as span:
+            self._run_devops_testers()
+            span.set_attribute(
+                "qa_agent.findings_count", self.session.total_findings - findings_before
+            )
 
         self.session.end_time = datetime.now()
 
         # Post-run LLM summary (opt-in)
         if self.config.generate_summary:
-            self._generate_summary()
+            with stage_span("qa_agent.summary.generate") as span:
+                self._generate_summary()
+                span.set_attribute("qa_agent.summary.generated", bool(self.session.summary))
 
         # Generate reports
-        self._generate_reports()
+        with stage_span(
+            "qa_agent.report.generate",
+            {"qa_agent.report.formats": ",".join(f.value for f in self.config.output_formats)},
+        ):
+            self._generate_reports()
 
         return self.session
 
@@ -188,6 +260,20 @@ class QAAgent:
 
     def _run_single_browser_lifecycle(self, browser_name: str):
         """Run the testing lifecycle for one specific browser engine."""
+        with stage_span(
+            "qa_agent.browser.lifecycle", {"qa_agent.browser": browser_name}
+        ) as span:
+            self._run_single_browser_lifecycle_inner(browser_name)
+            assert self.session is not None
+            b_result = self.session.browser_results.get(browser_name)
+            if b_result is not None:
+                span.set_attribute("qa_agent.browser.status", b_result.status)
+                span.set_attribute("qa_agent.pages_tested", len(b_result.pages_tested))
+                span.set_attribute("qa_agent.findings_count", b_result.total_findings)
+                if b_result.status in ("error", "unavailable"):
+                    span.set_status(Status(StatusCode.ERROR, f"browser {b_result.status}"))
+
+    def _run_single_browser_lifecycle_inner(self, browser_name: str):
         b_start = datetime.now()
         b_result = BrowserResult(
             browser=browser_name,
@@ -468,7 +554,11 @@ class QAAgent:
             engine = playwright.webkit
         else:
             engine = playwright.chromium
-        browser = engine.launch(headless=self.config.headless)
+        with stage_span(
+            "qa_agent.browser.launch",
+            {"qa_agent.browser": name, "qa_agent.headless": self.config.headless},
+        ):
+            browser = engine.launch(headless=self.config.headless)
         self._active_browser_version = getattr(browser, "version", None)
         return browser
 
@@ -672,8 +762,10 @@ class QAAgent:
 
         threads = [
             threading.Thread(
-                target=self._worker_loop,
-                args=(frontier, storage_state),
+                # Each worker runs in its own copy of this thread's context so
+                # its page spans stay children of the browser-lifecycle span.
+                target=contextvars.copy_context().run,
+                args=(self._worker_loop, frontier, storage_state),
                 name=f"qa-worker-{i}",
                 daemon=True,
             )
@@ -784,27 +876,77 @@ class QAAgent:
         ``page_index`` is a globally unique, worker-safe counter used to name
         screenshots so concurrent workers never collide.
         """
+        assert self.session is not None
+        with stage_span(
+            "qa_agent.page.test",
+            {
+                "url.full": safe_url(url),
+                "qa_agent.page_index": page_index,
+                "qa_agent.browser": self.config.browser_type,
+            },
+        ) as span:
+            pages_before = len(self.session.pages_tested)
+            self._test_page_on_inner(page, error_detector, url, page_index)
+            new_pages = self.session.pages_tested[pages_before:]
+            span.set_attribute("qa_agent.page.tested", bool(new_pages))
+            browser = self.config.browser_type
+            if not new_pages:
+                record_page(browser, "load_failed")
+                log_event("Page could not be loaded", logging.WARNING,
+                          url=safe_url(url), browser=browser)
+                return
+            analysis = new_pages[0]
+            span.set_attribute("qa_agent.findings_count", len(analysis.findings))
+            record_page(browser, "tested", analysis.load_time_ms)
+            log_event(
+                "Page tested",
+                url=safe_url(url),
+                browser=browser,
+                findings_count=len(analysis.findings),
+                load_time_ms=round(analysis.load_time_ms or 0.0, 1),
+            )
+            for finding in analysis.findings:
+                log_event(
+                    f"Finding: {finding.title}",
+                    logging.WARNING,
+                    severity=finding.severity.value,
+                    category=finding.category.value,
+                    url=safe_url(finding.url),
+                    browser=browser,
+                )
+
+    def _test_page_on_inner(
+        self, page: Page, error_detector: "ErrorDetector", url: str, page_index: int
+    ):
         assert page is not None
         assert self.session is not None
         self.console.print_page_start(url)
 
-        try:
-            start_time = time.time()
-            self._rate_limiter.acquire(_hostname(url))
-            response = page.goto(url, wait_until="domcontentloaded", timeout=self.config.timeout)
-            if response is None or response.status < 400:
-                try:
-                    page.wait_for_load_state("networkidle", timeout=10000)
-                except Exception:
-                    # networkidle timeout is common on sites with background analytics/streaming;
-                    # domcontentloaded succeeded, so the page is ready for interaction and testing
-                    pass
-            load_time = (time.time() - start_time) * 1000
-            if self.config.screenshots.enabled:
-                self._take_screenshot(page, f"page_{page_index}_preview")
-        except Exception as e:
-            self.console.print_error(f"Error loading page: {e}")
-            return
+        with stage_span("qa_agent.page.navigation", {"url.full": safe_url(url)}) as nav_span:
+            try:
+                start_time = time.time()
+                self._rate_limiter.acquire(_hostname(url))
+                response = page.goto(url, wait_until="domcontentloaded", timeout=self.config.timeout)
+                if response is None or response.status < 400:
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=10000)
+                    except Exception:
+                        # networkidle timeout is common on sites with background analytics/streaming;
+                        # domcontentloaded succeeded, so the page is ready for interaction and testing
+                        pass
+                load_time = (time.time() - start_time) * 1000
+                nav_span.set_attribute("qa_agent.page.load_time_ms", round(load_time, 1))
+                status = getattr(response, "status", None)
+                if isinstance(status, int):
+                    nav_span.set_attribute("http.response.status_code", status)
+                    if status >= 400:
+                        nav_span.set_status(Status(StatusCode.ERROR, f"HTTP {status}"))
+                if self.config.screenshots.enabled:
+                    self._take_screenshot(page, f"page_{page_index}_preview")
+            except Exception as e:
+                mark_error(nav_span, e)
+                self.console.print_error(f"Error loading page: {e}")
+                return
 
 
         # If we were redirected to the login page, re-authenticate once and continue.
@@ -877,7 +1019,7 @@ class QAAgent:
         if self.config.test_keyboard:
             self.console.print_test_category("keyboard navigation")
             tester = KeyboardTester(page, self.config)
-            findings = tester.run()
+            findings = self._run_tester("keyboard", tester)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -885,7 +1027,7 @@ class QAAgent:
         if self.config.test_mouse:
             self.console.print_test_category("mouse interaction")
             tester = MouseTester(page, self.config)
-            findings = tester.run()
+            findings = self._run_tester("mouse", tester)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -893,7 +1035,7 @@ class QAAgent:
         if self.config.test_forms:
             self.console.print_test_category("form handling")
             tester = FormTester(page, self.config)
-            findings = tester.run()
+            findings = self._run_tester("forms", tester)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -901,7 +1043,7 @@ class QAAgent:
         if self.config.test_accessibility:
             self.console.print_test_category("accessibility")
             tester = AccessibilityTester(page, self.config)
-            findings = tester.run()
+            findings = self._run_tester("accessibility", tester)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -909,7 +1051,7 @@ class QAAgent:
         if self.config.test_wcag_compliance:
             self.console.print_test_category("WCAG 2.1 AA compliance")
             tester = WCAGComplianceTester(page, self.config)
-            findings = tester.run()
+            findings = self._run_tester("wcag_compliance", tester)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -917,7 +1059,7 @@ class QAAgent:
         if self.config.test_console_errors or self.config.test_network_errors:
             assert error_detector is not None
             self.console.print_test_category("error detection")
-            findings = error_detector.run()
+            findings = self._run_tester("error_detection", error_detector)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -932,7 +1074,7 @@ class QAAgent:
         if self.test_plan and self.test_plan.custom_steps:
             self.console.print_test_category("custom AI steps")
             tester = CustomTester(page, self.config, self.test_plan)
-            findings = tester.run()
+            findings = self._run_tester("custom_ai_steps", tester)
             all_findings.extend(findings)
             for f in findings:
                 self.console.print_finding(f)
@@ -965,6 +1107,19 @@ class QAAgent:
             error_detector.console_messages = []
             error_detector.network_errors = []
             error_detector.js_errors = []
+
+    def _run_tester(self, name: str, tester: BaseTester) -> list[Finding]:
+        """Run one tester inside a ``qa_agent.tester.<name>`` span."""
+        with stage_span(f"qa_agent.tester.{name}", {"qa_agent.tester": name}) as span:
+            with timed() as t:
+                try:
+                    findings = tester.run()
+                except Exception:
+                    record_tester(name, time.perf_counter() - t["start"], "error")
+                    raise
+            record_tester(name, t["seconds"], "success")
+            span.set_attribute("qa_agent.findings_count", len(findings))
+            return findings
 
     def _analyze_page_structure(self, page: Page) -> dict:
         """Analyze the structure of the current page."""

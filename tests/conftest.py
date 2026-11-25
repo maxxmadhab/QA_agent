@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from datetime import datetime
 from unittest.mock import MagicMock, patch
@@ -9,6 +10,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from qa_agent.models import Finding, FindingCategory, PageAnalysis, Severity, TestSession
+
+# Never export test spans to a real backend (e.g. SigNoz creds in a local .env).
+# Tracing is configured lazily at job start, so setting this here is early enough.
+os.environ["OTEL_SDK_DISABLED"] = "true"
 
 # ---------------------------------------------------------------------------
 # Data factories

@@ -233,6 +233,9 @@ def _submit_job(job_id: str, config: TestConfig) -> None:
         config,
         worker_thread_init=_init_stream,
         stop_event=job["stop_event"],
+        # Same id as the dashboard URL (/run/<job_id>), so the job can be
+        # found in SigNoz by filtering on qa_agent.job_id.
+        job_id=job_id,
     )
     job["session_id"] = bjob.session_id
     job["status"] = "running"

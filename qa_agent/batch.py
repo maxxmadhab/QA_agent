@@ -21,9 +21,12 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from opentelemetry.trace import Status, StatusCode
+
 from .agent import QAAgent
 from .config import TestConfig
 from .models import TestSession
+from .observability import configure_telemetry, stage_span
 from .rate_limiter import HostRateLimiter
 
 logger = logging.getLogger(__name__)
@@ -106,6 +109,7 @@ class BatchRunner:
         domain = ""
         if config.urls:
             from urllib.parse import urlparse
+
             domain = urlparse(config.urls[0]).netloc.split(":")[0]
 
         job = BatchJob(
@@ -119,6 +123,7 @@ class BatchRunner:
 
         def _task() -> TestSession:
             job._started.set()
+
             # Initialise this pool thread (e.g. route its stdout) before running.
             # The agent calls the same hook again on each page-worker sub-thread;
             # it is thread-local and idempotent, so both layers are covered.
@@ -126,8 +131,30 @@ class BatchRunner:
                 try:
                     worker_thread_init()
                 except Exception:
-                    logger.warning("worker_thread_init failed for job %s", job.job_id, exc_info=True)
-            return agent.run()
+                    logger.warning(
+                        "worker_thread_init failed for job %s",
+                        job.job_id,
+                        exc_info=True,
+                    )
+
+            # Configure OpenTelemetry (no-op without SigNoz credentials) and wrap
+            # the whole background run in one root span. It lives here, not in
+            # the Flask route, because the HTTP request returns before the job
+            # finishes. Child spans from QAAgent nest under it.
+            configure_telemetry()
+            with stage_span(
+                "qa_agent.job",
+                {
+                    "qa_agent.job_id": job.job_id,
+                    "qa_agent.session_id": job.session_id,
+                    "qa_agent.domain": job.domain,
+                },
+            ) as span:
+                session = agent.run()
+                span.set_attribute("qa_agent.findings_count", session.total_findings)
+                span.set_attribute("qa_agent.pages_tested", len(session.pages_tested))
+                span.set_status(Status(StatusCode.OK))
+                return session
 
         job.future = self._executor.submit(_task)
         return job
@@ -135,16 +162,18 @@ class BatchRunner:
     def run_all(self, configs: list[TestConfig]) -> list[TestSession | Exception]:
         """Submit all configs, wait, and return results in input order.
 
-        A failing session yields its exception in place rather than aborting the
-        whole batch.
+        A failing session yields its exception in place rather than aborting
+        the whole batch.
         """
         jobs = [self.submit(cfg) for cfg in configs]
         results: list[TestSession | Exception] = []
+
         for job in jobs:
             try:
                 results.append(job.result())
             except Exception as exc:  # noqa: BLE001 - isolate per-job failure
                 results.append(exc)
+
         return results
 
     def shutdown(self, wait: bool = True) -> None:
