@@ -44,6 +44,14 @@ jobs:
       - name: Run QA DevOps Suite
         env:
           TARGET_URL: ${{ github.event.inputs.target_url || 'https://example.com' }}
+          # Live monitoring: export this run's traces/metrics/logs to SigNoz.
+          # Needs the repo secret SIGNOZ_INGESTION_KEY; when it is absent (e.g. PRs
+          # from forks) the headers are empty and telemetry is silently skipped.
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.SIGNOZ_ENDPOINT || 'https://ingest.in2.signoz.cloud:443' }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.SIGNOZ_INGESTION_KEY != '' && format('signoz-ingestion-key={0}', secrets.SIGNOZ_INGESTION_KEY) || '' }}
+          OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+          OTEL_SERVICE_NAME: qa-agent
+          OTEL_RESOURCE_ATTRIBUTES: deployment.environment=ci
         run: |
           python -m qa_agent \
             --run-code-quality \

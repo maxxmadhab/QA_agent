@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -152,6 +151,7 @@ class TestReportIngestion:
 
     def test_ingest_session_instance(self, sample_findings):
         from datetime import datetime
+
         from qa_agent.models import PageAnalysis
 
         session = TestSession(session_id="sess-789", start_time=datetime.now())
@@ -263,7 +263,8 @@ class TestReportAnalyzer:
             assert "Invented SQL Injection on User Profile" not in cluster.finding_titles
 
     def test_markdown_code_block_stripping(self):
-        analyzer = ReportAnalyzer()
+        # Parsing only; a dummy key avoids depending on real credentials.
+        analyzer = ReportAnalyzer(api_key="test-key")
         text_with_fences = """```json
 {
   "executive_summary": "Analysis successful despite markdown wrapper.",
@@ -277,7 +278,7 @@ class TestReportAnalyzer:
         assert result.executive_summary == "Analysis successful despite markdown wrapper."
 
     def test_unparseable_output_graceful_fallback(self):
-        analyzer = ReportAnalyzer()
+        analyzer = ReportAnalyzer(api_key="test-key")
         plain_text = "Sorry, I am an AI and cannot format this as JSON properly."
         result = analyzer._parse_and_validate(plain_text, set())
         assert isinstance(result, SummaryResult)

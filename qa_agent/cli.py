@@ -3,12 +3,8 @@
 import argparse
 import json
 import logging
-import os
 import sys
 from pathlib import Path
-
-logger = logging.getLogger(__name__)
-
 
 from . import __version__
 from .agent import QAAgent
@@ -23,6 +19,8 @@ from .config import (
 from .llm_client import LLMProvider
 from .playwright_utils import ensure_chromium_installed
 from .report_analyzer import analyze_report_file
+
+logger = logging.getLogger(__name__)
 
 
 def parse_auth_config(auth_str: str | None, auth_file: str | None) -> AuthConfig | None:
@@ -443,7 +441,6 @@ Examples:
             print(f"\nSaved narrative analysis to: {out_path}\n")
             sys.exit(0)
         except Exception as exc:
-            import traceback
             logger.error("Report analysis failed: %s", exc, exc_info=True)
             print(f"Report analysis failed: {exc}", file=sys.stderr)
             sys.exit(1)

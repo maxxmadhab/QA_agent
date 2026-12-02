@@ -30,7 +30,7 @@ MAX_STEPS_PER_CASE = 20
 MAX_WAIT_MS = 10000
 
 
-class NLSafetyViolation(ValueError):
+class NLSafetyViolation(ValueError):  # noqa: N818 - public name, kept for compatibility
     """Raised when an AI test case violates safety guardrails."""
     pass
 
@@ -209,7 +209,7 @@ def sanitize_and_validate_test_cases(raw_data: Any) -> list[NLTestCase]:
         if not isinstance(raw_assertions, list):
             raw_assertions = []
 
-        assertions: list[NLAssertion] = []
+        assertions = []
         for a_idx, a in enumerate(raw_assertions, start=1):
             if not isinstance(a, dict):
                 continue

@@ -23,10 +23,12 @@ QA Agent is an autonomous web-testing platform that simulates real user interact
 - [Architecture](#-architecture)
 - [AI Integration](#-ai-integration)
 - [Environment Variables](#-environment-variables)
+- [Monitoring (OpenTelemetry + SigNoz)](#-monitoring-opentelemetry--signoz)
 - [Test Suites](#-test-suites)
 - [Output Formats](#-output-formats)
 - [Extending QA Agent](#-extending-qa-agent)
 - [CI/CD Integration](#-cicd-integration)
+- [Further Documentation](#-further-documentation)
 - [Troubleshooting](#-troubleshooting)
 - [License](#-license)
 
@@ -226,6 +228,7 @@ python -m qa_agent --auth-url https://example.com/login --username user@example.
 
 | Flag | Default | Description |
 |---|---|---|
+| `--version` | — | Print the installed version and exit |
 | `--mode` | `focused` | `focused` (test given URLs) or `explore` (crawl links) |
 | `--max-pages` | `100` | Max pages to test in explore mode |
 | `--max-depth` | `3` | Link crawl depth |
@@ -252,6 +255,21 @@ python -m qa_agent --auth-url https://example.com/login --username user@example.
 | `--test-accessibility` / `--no-test-accessibility` | on | Enable/disable accessibility tests |
 | `--test-wcag` / `--no-test-wcag` | on | Enable/disable WCAG compliance tests |
 | `--test-errors` / `--no-test-errors` | on | Enable/disable console/network error tests |
+
+### Programmatic Usage
+
+```python
+from qa_agent import QAAgent, TestConfig, TestMode
+
+config = TestConfig(urls=["https://example.com"], mode=TestMode.EXPLORE, max_pages=10)
+session = QAAgent(config).run()
+
+print(f"Pages tested: {len(session.pages_tested)}")
+print(f"Findings: {session.total_findings}")
+for page in session.pages_tested:
+    for finding in page.findings:
+        print(finding.severity.value, finding.title, page.url)
+```
 
 ---
 
@@ -404,6 +422,25 @@ OPENAI_API_KEY=sk-...
 
 ---
 
+## 📈 Monitoring (OpenTelemetry + SigNoz)
+
+QA Agent can stream live **traces, metrics and logs** for every run (dashboard, CLI and CI) to any OpenTelemetry backend; the project uses **SigNoz Cloud**. Telemetry is optional — without these variables nothing is sent and behaviour is unchanged.
+
+```dotenv
+OTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.<region>.signoz.cloud:443
+OTEL_EXPORTER_OTLP_HEADERS=signoz-ingestion-key=<your-key>
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_SERVICE_NAME=qa-agent
+```
+
+```bash
+python -m qa_agent.telemetry_check   # sends one span, metric and log; reports SUCCESS per signal
+```
+
+Each run becomes a trace (`qa_agent.job` → `qa_agent.run` → browser, page, navigation and tester spans), plus metrics such as `qa_agent.tester.duration`, `qa_agent.page.load_time` and `qa_agent.findings`, and log events correlated with their trace. No secrets, prompts or URL query strings are exported. See [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) for the full guide.
+
+---
+
 ## 🧪 Test Suites
 
 ### Keyboard Navigation (`testers/keyboard.py`)
@@ -539,7 +576,8 @@ class MyTester(BaseTester):
 |---|---|
 | `0` | All tests passed (or findings below threshold) |
 | `1` | Findings found at or above the configured severity threshold |
-| `2` | Runtime error (browser failed, invalid URL, etc.) |
+| `2` | Runtime error (browser failed, invalid URL, no pages tested, etc.) |
+| `130` | Interrupted by the user (Ctrl+C) |
 
 ### GitHub Actions Example
 
@@ -580,6 +618,15 @@ class MyTester(BaseTester):
   ]
 }
 ```
+
+---
+
+## 📚 Further Documentation
+
+- [docs/architecture.md](docs/architecture.md) — internal architecture and data flow
+- [docs/test-categories.md](docs/test-categories.md) — what each test suite checks
+- [docs/web-api.md](docs/web-api.md) — Web UI REST + SSE API reference
+- [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) — OpenTelemetry + SigNoz monitoring guide
 
 ---
 

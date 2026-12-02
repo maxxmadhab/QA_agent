@@ -15,22 +15,19 @@ import pytest
 from qa_agent.ai_planner import AIPlannerClient
 from qa_agent.config import TestConfig
 from qa_agent.llm_client import (
-    DEFAULT_MODELS,
     LLMError,
     LLMProvider,
     LLMResponse,
     OmniKeyClient,
     create_llm_client,
 )
-from qa_agent.models import CustomStep, Finding, StepAction, StepAssertion, TestPlan, TestSession
-from qa_agent.nl_models import NLAssertion, NLStep, NLTestCase
+from qa_agent.models import CustomStep, StepAction, StepAssertion, TestPlan
 from qa_agent.nl_safety import (
     NLSafetyViolation,
     check_safety_string,
     sanitize_and_validate_test_cases,
 )
 from qa_agent.testers.custom import CustomTester
-
 
 # ===========================================================================
 # 1. OmniKey Client Unit Tests

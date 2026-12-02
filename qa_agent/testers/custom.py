@@ -129,12 +129,12 @@ class CustomTester(BaseTester):
 
         for as_idx, assertion in enumerate(step.assertions, start=1):
             as_t0 = time.perf_counter()
-            finding, as_result = self._check_assertion_with_result(as_idx, assertion, step, action_log, as_t0)
+            as_finding, as_result = self._check_assertion_with_result(as_idx, assertion, step, action_log, as_t0)
             assertion_results.append(as_result)
-            if finding:
+            if as_finding:
                 case_status = "failed"
-                self.findings.append(finding)
-                case_findings.append(finding)
+                self.findings.append(as_finding)
+                case_findings.append(as_finding)
 
         self.execution_results.append({
             "id": case_id,

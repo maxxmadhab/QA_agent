@@ -274,6 +274,7 @@ class QAAgent:
                     span.set_status(Status(StatusCode.ERROR, f"browser {b_result.status}"))
 
     def _run_single_browser_lifecycle_inner(self, browser_name: str):
+        assert self.session is not None
         b_start = datetime.now()
         b_result = BrowserResult(
             browser=browser_name,

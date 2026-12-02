@@ -8,7 +8,7 @@ from typing import Any
 try:
     import httpx
 except ImportError:
-    httpx = None
+    httpx = None  # type: ignore[assignment]
 
 from ..models import Finding, FindingCategory, FindingStatus, Severity
 from .base import BaseTester

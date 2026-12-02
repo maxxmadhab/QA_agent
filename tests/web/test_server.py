@@ -703,7 +703,10 @@ class TestApiAnalyzeSession:
         assert resp.status_code == 404
         assert "not found" in resp.get_json()["error"].lower()
 
-    def test_analyze_session_success(self, client, tmp_output):
+    def test_analyze_session_success(self, client, tmp_output, monkeypatch):
+        # ReportAnalyzer.analyze is mocked below; the dummy key only satisfies
+        # client construction so the test doesn't need real credentials.
+        monkeypatch.setenv("OMNIKEY_API_KEY", "test-key")
         from qa_agent.models import SummaryResult
         # Set up a session folder with a qa_reports JSON file
         sess_dir = tmp_output / "example.com" / "sess-1"

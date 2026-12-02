@@ -16,8 +16,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .llm_client import LLMError, LLMProvider, create_llm_client
-from .models import Finding, RootCauseCluster, SummaryResult, TestSession
+from .llm_client import LLMProvider, create_llm_client
+from .models import RootCauseCluster, SummaryResult, TestSession
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,6 @@ def ingest_markdown_report(source: str | Path) -> dict[str, Any]:
         text = str(source)
 
     findings: list[dict[str, Any]] = []
-    current_finding: dict[str, Any] | None = None
 
     pages_tested = 0
     total_findings = 0
@@ -249,7 +248,7 @@ class ReportAnalyzer:
 
         try:
             parsed = json.loads(stripped)
-        except json.JSONDecodeError as exc:
+        except json.JSONDecodeError:
             # Fallback for plain text response
             return SummaryResult(
                 executive_summary=text[:500],

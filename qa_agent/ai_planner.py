@@ -18,11 +18,10 @@ from .llm_client import (
     LLMError,
     LLMProvider,
     LLMResponse,
-    OpenAIClient,
     OmniKeyClient,
+    OpenAIClient,
     create_llm_client,
 )
-
 from .models import (
     CustomStep,
     FindingCategory,
@@ -522,7 +521,7 @@ class AIPlannerClient:
     # ------------------------------------------------------------------
 
     def _parse_plan(self, data: dict) -> TestPlan:
-        from .nl_safety import sanitize_and_validate_test_cases, NLSafetyViolation
+        from .nl_safety import NLSafetyViolation, sanitize_and_validate_test_cases
 
         custom_steps: list[CustomStep] = []
         nl_test_cases: list[dict] = []

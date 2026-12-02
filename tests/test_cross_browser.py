@@ -1,20 +1,14 @@
 """Unit and integration tests for Feature 1: Cross-Browser Testing."""
 
-import os
 from datetime import datetime
-from unittest.mock import MagicMock, patch
-
-import pytest
-from playwright.sync_api import Browser, BrowserContext, Page
+from unittest.mock import MagicMock
 
 from qa_agent.agent import QAAgent
-from qa_agent.cli import main
-from qa_agent.config import TestConfig, TestMode
+from qa_agent.config import TestConfig
 from qa_agent.models import (
     BrowserResult,
     Finding,
     FindingCategory,
-    FindingStatus,
     PageAnalysis,
     Severity,
     TestSession,
